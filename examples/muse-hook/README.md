@@ -44,12 +44,17 @@
   有新消息就合并进来、按最新上下文重新组织回复，最后只回一条。
 - **"正在输入"秒亮**：消息落盘那一刻，脚本核对发信人是主人后立即点亮
   typing 指示，不等 worker 冷启动；worker 侧的点亮只作续期。
-- **回复后守候（连聊免冷启动）**：worker 回复完不立刻退出，而是运行
-  `ilink-warm-wait.sh` 守候（默认空闲 180 秒、连聊总上限 1800 秒）：它
-  维护热态标记 `ilink-warm.json`（心跳），守候期内新消息由它第一时间
-  发现、worker 跳过上下文重读直接回复；脚本侧看到心跳新鲜的标记就不
-  再重复 wake。标记心跳过期（worker 已死）脚本自动恢复正常 wake，
-  自愈。空闲满 180 秒无人说话，worker 才安静退出。
+- **单进程薄壳（零 `jq` 依赖）**：队列状态机、崩溃回收、commit 待提交账本、
+  告警闭环、全部 `owner_ids` 白名单秒亮 typing 与双锁仲裁均已下沉至
+  `ilink_core/engine.py`。`ilink-watch.sh` 瘦身为约 40 行薄壳，每轮仅调用
+  一次 `python3 ilink.py hook-tick --format shell`（消除多轮 Python 冷启动
+  与 `jq` 进程开销，复用 HTTPS Keep-Alive），再按输出转调 `$HATCH_HOOK_RUNTIME`
+  的 `log` / `silent` / `wake`；worker 侧的 `ilink-pending.json` /
+  `ilink-processing.json` 文件契约保持 100% 不变。
+- **回复后守候（低延迟连聊）**：`ilink-warm-wait.sh` 同样瘦身为薄壳，直接
+  执行 `python3 ilink.py warm-wait`（默认空闲 180 秒、总上限 1800 秒）：以
+  `ILINK_WARM_POLL`（默认 `1.0` 秒，支持浮点如 `0.5`）轻量检测队列、每 10 秒
+  刷新一次 `ilink-warm.json` 心跳，在降低 5 倍追问延迟的同时减少磁盘写入。
 - **token 过期只通知一次**：脚本发现 `TOKEN_EXPIRED` 时创建
   `rescan_notified` 标记并唤醒 agent 通知用户重扫；标记在就不再打扰。
 - **告警闭环**（`alert-state.json` 状态机）：过期超过 1 小时每小时复报

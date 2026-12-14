@@ -10,3 +10,7 @@ rescan_notified
 __pycache__/
 *.pyc
 .venv/
+.bak-*/
+*.bak-*
+AGENTS.md.new
+dist/

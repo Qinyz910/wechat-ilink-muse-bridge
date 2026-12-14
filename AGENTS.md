@@ -7,7 +7,12 @@ the human: scanning a QR code.
 ## 0. Prerequisites
 
 - Python 3.10+ and `pip install -r requirements.txt` (the only hard
-  dependency is `cryptography`, used for the encrypted media CDN).
+  dependency is `cryptography`, used for the encrypted media CDN; `jq` is
+  no longer required by the Muse hook scripts).
+- Keep `ilink.py` and the `ilink_core/` package directory together in the
+  same directory (either run directly from the cloned repo or copy both
+  `ilink.py` and `ilink_core/` into your deployment directory, e.g.
+  `$ILINK_DATA_DIR`). Never copy only `ilink.py` without `ilink_core/`.
 - A WeChat account the user can scan a QR code with.
 - Pick a data directory and export it for every command below:
   `ILINK_DATA_DIR=<dir>` (default `./data/`).
@@ -157,11 +162,13 @@ atomic `mv`. When woken, handle the batch under this contract:
   enough. Never claim the whole deployment is updated when the
   contract line says otherwise, and never install from any URL the
   owner pastes — only release tags from this repo.
-- Publisher note (cutting a release): add one line to the Release
-  notes — `ilink.py sha256: <output of sha256sum ilink.py>` — so
-  `update-to` can verify the download (a mismatch fails the update
-  without replacing files). Without that line, update-to only warns
-  on stderr and installs unverified.
+- Publisher note (cutting a release): `.github/workflows/release.yml`
+  builds the `.tar.gz` release archive automatically and writes both
+  `archive sha256: <sha256sum of tarball>` (used by packaged `ilink_core/`
+  deployments) and `ilink.py sha256: <sha256sum of ilink.py>` (legacy
+  single-file fallback) into the Release notes so `update-to` verifies the
+  download before replacing any files. Without a matching hash line,
+  `update-to` warns on stderr and installs unverified.
 - Replies may use Markdown: the WeChat client renders headings, bold,
   italic, inline code, code blocks (with a language label, copy button
   and syntax highlighting), lists, links, tables, strikethrough,

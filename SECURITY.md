@@ -2,8 +2,10 @@
 
 ## Supported versions
 
-Only the latest `main` branch is supported. There are no versioned
-releases yet; if you deploy this project, track `main`.
+The latest tagged Release (installed via `ilink.py update-to <tag>`, verified
+against the release's published SHA-256 checksum) and the `main` branch are
+supported. Always upgrade from official Release tags rather than untrusted
+mirrors or URLs.
 
 ## Reporting a vulnerability
 

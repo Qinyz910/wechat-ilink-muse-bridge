@@ -1,7 +1,7 @@
 # wechat-ilink-muse-bridge
 
-[![CI](https://github.com/gfydfhcf/wechat-ilink-muse-bridge/actions/workflows/ci.yml/badge.svg)](https://github.com/gfydfhcf/wechat-ilink-muse-bridge/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/gfydfhcf/wechat-ilink-muse-bridge)](https://github.com/gfydfhcf/wechat-ilink-muse-bridge/releases)
+[![CI](https://github.com/Qinyz910/wechat-ilink-muse-bridge/actions/workflows/ci.yml/badge.svg)](https://github.com/Qinyz910/wechat-ilink-muse-bridge/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Qinyz910/wechat-ilink-muse-bridge)](https://github.com/Qinyz910/wechat-ilink-muse-bridge/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue.svg)
 
@@ -15,9 +15,11 @@ WeChat in real time: you message, it replies in seconds — and it can also
 push you proactive notifications (deliveries, server alerts, reminders...),
 giving you a dual channel of app + WeChat.
 
-The core client `ilink.py` is framework-free — lift it out on its own and you
-have a minimal iLink client. The repo also ships two long-polling drivers:
-a standalone `daemon.py`, and the Muse hook setup used in production.
+The core client (`ilink.py` thin facade + `ilink_core/` package) has zero extra
+runtime dependencies beyond the Python 3.10+ standard library and `cryptography`
+(for encrypted CDN media). The repo also ships two production-grade long-polling
+drivers sharing the same durable queue and alert engine (`ilink_core/engine.py`):
+a standalone two-thread `daemon.py`, and the zero-`jq` Muse hook wrapper.
 
 <p align="center">
   <img src="docs/demo-chat-1.jpg" alt="Real usage: daily chat and video sending" width="300">
@@ -34,7 +36,7 @@ a standalone `daemon.py`, and the Muse hook setup used in production.
 Send this sentence to your Muse:
 
 ```
-Use wechat-ilink-muse-bridge to connect WeChat to you: https://github.com/gfydfhcf/wechat-ilink-muse-bridge
+Use wechat-ilink-muse-bridge to connect WeChat to you: https://github.com/Qinyz910/wechat-ilink-muse-bridge
 ```
 
 It will deploy everything itself by following [`AGENTS.md`](AGENTS.md) in the
@@ -187,25 +189,27 @@ WeChat ──> iLink server ──getupdates long poll──> ilink.py poll
 Proactive push: any program ──> ilink.py proactive (cached context_token) ──> WeChat
 ```
 
-Two polling drivers (the hook driver is the production-grade one;
-`daemon.py` is an example driver). Only one may run at a time, and
-this is now enforced by a shared driver lock
+Two polling drivers sharing the same `ilink_core/engine.py` durable queue,
+crash recovery, and closed-loop alerting:
+
+| Driver | Best for | Entry point |
+| --- | --- | --- |
+| Standalone two-thread daemon (production-ready) | any Linux server / VPS / Docker | `daemon.py` |
+| Muse hook (zero-`jq` thin wrapper) | the Muse runtime (used in production) | `examples/muse-hook/` |
+
+> Note: `daemon.py` runs as a production two-thread Poller/Worker runtime:
+> calls `ilink_core` in-process (reusing HTTPS Keep-Alive with zero subprocess
+> overhead), shares the durable `ilink-pending.json` queue with instant startup
+> crash recovery, replaces the old 25s blocking wait with short debounce
+> (`ILINK_DEBOUNCE_SECS=1.5`) + pre-send queue re-check (up to 3 rounds), shares
+> the `alert-state.json` loop (with optional `ILINK_ALERT_CMD`), and drains
+> cleanly on `SIGTERM`. Pass `--legacy` for the old synchronous loop.
+
+Only one driver may run at a time, enforced by a shared driver lock
 (`ilink-driver.lock` in the hook state dir): the first driver wins
 and the latecomer stays quiet — the daemon refuses to start when
 the hook heartbeat is fresh, and a hook run that cannot take the
 lock exits without polling or waking.
-
-| Driver | Best for | Entry point |
-| --- | --- | --- |
-| Standalone daemon (example) | any server / VPS | `daemon.py` |
-| Muse hook | the Muse runtime (used in production) | `examples/muse-hook/` |
-
-> Note: `daemon.py` is an **example driver**, written to show the protocol
-> and the smallest runnable loop. It commits only after handling, so a
-> crash or a handler exception mid-burst re-delivers the batch
-> (at-least-once; duplicates possible) — it does not promise
-> production-grade delivery. For that (durable on-disk queue, crash
-> recovery, closed-loop alerting), use the hook driver.
 
 ## Quick start
 
@@ -260,6 +264,7 @@ docker compose up -d                                       # --echo by default
 Command cheat sheet:
 
 ```bash
+python3 ilink.py --version                              # print client & channel version
 python3 ilink.py bind                                   # bind the owner (10-min window, first sender wins)
 python3 ilink.py poll                                   # fetch one round of new messages (JSON)
 python3 ilink.py send <user_id> <context_token> -       # reply (body via stdin)
@@ -274,14 +279,17 @@ python3 ilink.py proactive-video <user_id> <video>      # proactively push a vid
 python3 ilink.py version-check [--notify]              # check upstream latest Release (--notify: subscribed owners only)
 python3 ilink.py subscribe <owner_id>                  # opt in to update reminders
 python3 ilink.py unsubscribe <owner_id>                # opt out of update reminders
-python3 ilink.py update-to <tag> [--hook-dir <dir>]    # install a Release tag (two-phase, rolls back on failure)
-python3 ilink.py rollback [--hook-dir <dir>]           # restore from the newest .bak-* backup
-python3 ilink.py watchdog [--max-age-mins N]           # hook heartbeat watchdog (default 30 minutes)
-python3 ilink.py stats                                 # offline snapshot (no server calls)
-python3 ilink.py preflight                             # pre-login environment check
-python3 ilink.py rotate-chatlog                        # archive past-month chatlog lines
+python3 ilink.py update-to <tag> [--hook-dir <dir>]    # install a Release tag (archive/single-file two-phase verify + rollback)
+python3 ilink.py rollback [--hook-dir <dir>]           # restore from newest .bak-* snapshot dir or backup
+python3 ilink.py watchdog [--max-age-mins N] [--json]  # hook heartbeat watchdog (default 30 min, JSON output optional)
+python3 ilink.py health [--offline] [--json]           # self-check (exit 0/1/2, JSON output optional)
+python3 ilink.py stats [--json]                        # offline snapshot (no server calls, JSON output optional)
+python3 ilink.py preflight [--json]                    # pre-login environment check (JSON output optional)
+python3 ilink.py rotate-chatlog                        # archive past-month chatlog lines (locked atomic writes)
 python3 ilink.py prune-media [--dry-run]               # media retention cleanup (default 30 days + 500MB)
-python3 ilink.py smoke-test [--no-send]                # end-to-end self-check
+python3 ilink.py smoke-test [--no-send] [--json]       # end-to-end self-check (JSON output optional)
+python3 ilink.py hook-tick [--format shell|json]       # run one full Muse hook cycle in a single Python process
+python3 ilink.py warm-wait                             # low-latency warm wait (default 1.0s check + 10s heartbeat)
 ```
 
 The data directory defaults to `./data/` and can be overridden with the

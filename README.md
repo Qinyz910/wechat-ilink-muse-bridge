@@ -1,7 +1,7 @@
 # wechat-ilink-muse-bridge
 
-[![CI](https://github.com/gfydfhcf/wechat-ilink-muse-bridge/actions/workflows/ci.yml/badge.svg)](https://github.com/gfydfhcf/wechat-ilink-muse-bridge/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/gfydfhcf/wechat-ilink-muse-bridge)](https://github.com/gfydfhcf/wechat-ilink-muse-bridge/releases)
+[![CI](https://github.com/Qinyz910/wechat-ilink-muse-bridge/actions/workflows/ci.yml/badge.svg)](https://github.com/Qinyz910/wechat-ilink-muse-bridge/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Qinyz910/wechat-ilink-muse-bridge)](https://github.com/Qinyz910/wechat-ilink-muse-bridge/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue.svg)
 
@@ -13,8 +13,10 @@
 你的 Muse 分身就能在微信里实时收发消息：你发微信，它秒回；它也能
 主动给你推送提醒（快递、服务器告警、日程……），实现 App + 微信双通道。
 
-核心客户端 `ilink.py` 不依赖任何框架，单独拿走就是一个极简 iLink 客户端；
-仓库同时给出两种长轮询接法：独立 `daemon.py`，和生产在用的 Muse hook 方案。
+核心实现按职责分层封装在零外部依赖的 `ilink_core/` 包中（仅保留 `cryptography`
+用于媒体加解密），根目录 [`ilink.py`](ilink.py) 保持向后兼容的 CLI 薄入口；
+仓库同时提供两种共享同一套可靠队列与告警闭环引擎的长轮询驱动：生产级独立双线程
+`daemon.py`，和 Muse 运行时在用的零 `jq` 薄壳 hook 方案。
 
 <p align="center">
   <img src="docs/demo-chat-1.jpg" alt="真实使用截图：日常对话与发送视频" width="300">
@@ -31,7 +33,7 @@
 把这句话发给你的 Muse：
 
 ```
-帮我用 wechat-ilink-muse-bridge 把微信接入你：https://github.com/gfydfhcf/wechat-ilink-muse-bridge
+帮我用 wechat-ilink-muse-bridge 把微信接入你：https://github.com/Qinyz910/wechat-ilink-muse-bridge
 ```
 
 它会按仓库根目录的 [`AGENTS.md`](AGENTS.md) 自己完成部署，你只需要
@@ -144,17 +146,18 @@ Claude Code 类（[crazynomad/weixin-claude-bot](https://github.com/crazynomad/w
 主动推送：任意程序 ──> ilink.py proactive（缓存 context_token）──> 微信
 ```
 
-两种轮询驱动（hook 为生产级，`daemon.py` 为示例驱动）：
+两种轮询驱动（共享同一套 `ilink_core/engine.py` 可靠队列、崩溃恢复与告警闭环）：
 
 | 方式 | 适合 | 入口 |
 | --- | --- | --- |
-| 独立守护进程（示例） | 任何服务器/VPS | `daemon.py` |
-| Muse hook | Muse 运行时（生产在用） | `examples/muse-hook/` |
+| 独立双线程守护进程（生产可用） | 任何 Linux 服务器 / VPS / Docker | `daemon.py` |
+| Muse hook（零 `jq` 薄壳） | Muse 运行时（生产在用） | `examples/muse-hook/` |
 
-> 注：`daemon.py` 是**示例驱动**，为展示协议与最小可运行实现而写：处理完成
-> 后才提交游标，崩溃或 handler 异常的窗口内同一批消息会被重投（至少一次、
-> 可能重复），不承诺生产级可靠。需要生产级投递（落盘队列、崩溃恢复、告警
-> 闭环）请用 hook 驱动。
+> 注：`daemon.py` 已升级为 Poller / Worker 双线程生产底座：进程内直调 `ilink_core`
+> （复用 HTTPS Keep-Alive，免去子进程开销），共享落盘 `ilink-pending.json` 队列、
+> 启动瞬间崩溃恢复、短防抖（默认 `ILINK_DEBOUNCE_SECS=1.5s`）+ 发送前复查合并、
+> `alert-state.json` 告警闭环（支持可选 `ILINK_ALERT_CMD` 外部通知钩子）与
+> `SIGTERM` 优雅排空退出。如需旧版同步阻塞循环可传 `--legacy`。
 
 两种驱动只能二选一跑，本仓库用共享驱动锁（状态目录下的
 `ilink-driver.lock`）强制执行：先跑起来的驱动赢，后到的安静让路
@@ -205,6 +208,7 @@ docker compose up -d                                        # 默认 --echo 模�
 单条命令速查：
 
 ```bash
+python3 ilink.py --version                              # 查看版本号与通道版本
 python3 ilink.py bind                                   # 绑定主人（10 分钟窗口，首个发信人成为 Owner）
 python3 ilink.py poll                                   # 拉一轮新消息（JSON）
 python3 ilink.py send <user_id> <context_token> -       # 发回复（正文走 stdin）
@@ -219,14 +223,17 @@ python3 ilink.py proactive-video <user_id> <视频路径>    # 主动推送视�
 python3 ilink.py version-check [--notify]              # 查上游最新 Release（--notify 只发已订阅主人）
 python3 ilink.py subscribe <owner_id>                  # 开通更新提醒
 python3 ilink.py unsubscribe <owner_id>                # 取消更新提醒
-python3 ilink.py update-to <tag> [--hook-dir <dir>]    # 装指定 Release（两阶段、失败回滚）
-python3 ilink.py rollback [--hook-dir <dir>]           # 从最新 .bak-* 备份恢复
-python3 ilink.py watchdog [--max-age-mins N]           # hook 心跳看门狗（默认 30 分钟）
-python3 ilink.py stats                                 # 本地快照（不调服务端）
-python3 ilink.py preflight                             # 登录前环境预检
-python3 ilink.py rotate-chatlog                        # 往月对话记录归档
+python3 ilink.py update-to <tag> [--hook-dir <dir>]    # 装指定 Release（归档包/单文件两阶段校验，失败整套回滚）
+python3 ilink.py rollback [--hook-dir <dir>]           # 从最新 .bak-* 快照目录或备份恢复
+python3 ilink.py watchdog [--max-age-mins N] [--json]  # hook 心跳看门狗（默认 30 分钟，支持 --json）
+python3 ilink.py health [--offline] [--json]           # 自检（支持 --json）
+python3 ilink.py stats [--json]                        # 本地快照（不调服务端，支持 --json）
+python3 ilink.py preflight [--json]                    # 登录前环境预检（支持 --json）
+python3 ilink.py rotate-chatlog                        # 往月对话记录归档（加锁原子写）
 python3 ilink.py prune-media [--dry-run]               # 媒体保留清理（默认 30 天 + 500MB）
-python3 ilink.py smoke-test [--no-send]                # 端到端冒烟自检
+python3 ilink.py smoke-test [--no-send] [--json]       # 端到端冒烟自检（支持 --json）
+python3 ilink.py hook-tick [--format shell|json]       # 单进程执行一轮 Muse hook 逻辑
+python3 ilink.py warm-wait                             # 低延迟热态守候（默认 1.0s 轮询 + 10s 刷新心跳）
 ```
 
 数据目录默认 `./data/`，可用环境变量 `ILINK_DATA_DIR` 覆盖。

@@ -1,7 +1,7 @@
 # wechat-ilink-muse-bridge
 
-[![CI](https://github.com/gfydfhcf/wechat-ilink-muse-bridge/actions/workflows/ci.yml/badge.svg)](https://github.com/gfydfhcf/wechat-ilink-muse-bridge/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/gfydfhcf/wechat-ilink-muse-bridge)](https://github.com/gfydfhcf/wechat-ilink-muse-bridge/releases)
+[![CI](https://github.com/Qinyz910/wechat-ilink-muse-bridge/actions/workflows/ci.yml/badge.svg)](https://github.com/Qinyz910/wechat-ilink-muse-bridge/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Qinyz910/wechat-ilink-muse-bridge)](https://github.com/Qinyz910/wechat-ilink-muse-bridge/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue.svg)
 
@@ -34,7 +34,7 @@ Tencent 公式の iLink / ClawBot プロトコル（`ilinkai.weixin.qq.com`）�
 Muse に次の一文を送ってください。
 
 ```
-Use wechat-ilink-muse-bridge to connect WeChat to you: https://github.com/gfydfhcf/wechat-ilink-muse-bridge
+Use wechat-ilink-muse-bridge to connect WeChat to you: https://github.com/Qinyz910/wechat-ilink-muse-bridge
 ```
 
 Muse はリポジトリのルートにある [`AGENTS.md`](AGENTS.md) に従って、すべて自分でデプロイします。
@@ -181,25 +181,19 @@ WeChat ──> iLink server ──getupdates long poll──> ilink.py poll
 Proactive push: any program ──> ilink.py proactive (cached context_token) ──> WeChat
 ```
 
-ポーリングドライバーは 2 つあります（hook ドライバーが本番グレードのもので、
-`daemon.py` はサンプルドライバーです）。同時に動かせるのは 1 つだけで、
-現在は共有ドライバーロック
-（hook 状態ディレクトリ内の `ilink-driver.lock`）によって強制されています。最初のドライバーが勝ち、
-後から来たものは静かに引き下がります。daemon は
-hook のハートビートが新しい場合は起動を拒否し、ロックを取得できない hook の実行は
-ポーリングもウェイクもせずに終了します。
+ポーリングドライバーは 2 つあり、どちらも `ilink_core/engine.py` の永続キュー・クラッシュリカバリー・クローズドループアラートを共有します。同時に動かせるのは 1 つだけで、共有ドライバーロック（hook 状態ディレクトリ内の `ilink-driver.lock`）によって強制されています。最初のドライバーが勝ち、後から来たものは静かに引き下がります。daemon は hook のハートビートが新しい場合は起動を拒否し、ロックを取得できない hook の実行はポーリングもウェイクもせずに終了します。
 
 | ドライバー | 最適な用途 | エントリーポイント |
 | --- | --- | --- |
-| スタンドアロン daemon（サンプル） | 任意のサーバー / VPS | `daemon.py` |
-| Muse hook | Muse ランタイム（本番で使用） | `examples/muse-hook/` |
+| スタンドアロン 2 スレッド daemon（本番対応） | 任意の Linux サーバー / VPS / Docker | `daemon.py` |
+| Muse hook（`jq` 不要の薄いラッパー） | Muse ランタイム（本番で使用） | `examples/muse-hook/` |
 
-> 注：`daemon.py` は **サンプルドライバー** で、プロトコルと
-> 最小限の実行可能なループを示すために書かれています。処理後にのみコミットするため、
-> 連投の途中でクラッシュやハンドラーの例外が起きるとバッチが再配信されます
-> （at-least-once、重複の可能性あり）。本番グレードの配信は
-> 保証しません。本番グレードの配信（ディスク上の永続キュー、クラッシュ
-> リカバリー、クローズドループのアラート）が必要な場合は、hook ドライバーを使ってください。
+> 注：`daemon.py` は本番グレードの Poller / Worker 2 スレッド構成に強化されています。
+> `ilink_core` をプロセス内直接呼び出し（HTTPS Keep-Alive 再利用・サブプロセス起動ゼロ）、
+> 永続 `ilink-pending.json` キューと起動時クラッシュリカバリー、短デバウンス
+> （デフォルト `ILINK_DEBOUNCE_SECS=1.5`）＋送信前キュー再確認（最大 3 ラウンド）、
+> `alert-state.json` アラート連携（任意の `ILINK_ALERT_CMD` フック対応）、
+> `SIGTERM` グレースフルシャットダウンを備えます。従来の同期ループは `--legacy` で利用できます。
 
 ## クイックスタート
 
@@ -254,6 +248,7 @@ docker compose up -d                                       # --echo by default
 コマンドのチートシート：
 
 ```bash
+python3 ilink.py --version                              # クライアント・チャネルバージョンを表示
 python3 ilink.py bind                                   # bind the owner (10-min window, first sender wins)
 python3 ilink.py poll                                   # fetch one round of new messages (JSON)
 python3 ilink.py send <user_id> <context_token> -       # reply (body via stdin)
@@ -268,14 +263,17 @@ python3 ilink.py proactive-video <user_id> <video>      # proactively push a vid
 python3 ilink.py version-check [--notify]              # check upstream latest Release (--notify: subscribed owners only)
 python3 ilink.py subscribe <owner_id>                  # opt in to update reminders
 python3 ilink.py unsubscribe <owner_id>                # opt out of update reminders
-python3 ilink.py update-to <tag> [--hook-dir <dir>]    # install a Release tag (two-phase, rolls back on failure)
-python3 ilink.py rollback [--hook-dir <dir>]           # restore from the newest .bak-* backup
-python3 ilink.py watchdog [--max-age-mins N]           # hook heartbeat watchdog (default 30 minutes)
-python3 ilink.py stats                                 # offline snapshot (no server calls)
-python3 ilink.py preflight                             # pre-login environment check
-python3 ilink.py rotate-chatlog                        # archive past-month chatlog lines
+python3 ilink.py update-to <tag> [--hook-dir <dir>]    # install a Release tag (archive/single-file two-phase verify + rollback)
+python3 ilink.py rollback [--hook-dir <dir>]           # restore from newest .bak-* snapshot dir or backup
+python3 ilink.py watchdog [--max-age-mins N] [--json]  # hook heartbeat watchdog (default 30 min, JSON output optional)
+python3 ilink.py health [--offline] [--json]           # self-check (exit 0/1/2, JSON output optional)
+python3 ilink.py stats [--json]                        # offline snapshot (no server calls, JSON output optional)
+python3 ilink.py preflight [--json]                    # pre-login environment check (JSON output optional)
+python3 ilink.py rotate-chatlog                        # archive past-month chatlog lines (locked atomic writes)
 python3 ilink.py prune-media [--dry-run]               # media retention cleanup (default 30 days + 500MB)
-python3 ilink.py smoke-test [--no-send]                # end-to-end self-check
+python3 ilink.py smoke-test [--no-send] [--json]       # end-to-end self-check (JSON output optional)
+python3 ilink.py hook-tick [--format shell|json]       # run one full Muse hook cycle in a single Python process
+python3 ilink.py warm-wait                             # low-latency warm wait (default 1.0s check + 10s heartbeat)
 ```
 
 データディレクトリのデフォルトは `./data/` で、

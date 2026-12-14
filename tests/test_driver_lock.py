@@ -37,10 +37,26 @@ silent() { echo "SILENT $*" >> "$TRACE_CALLS"; }
 wake() { echo "WAKE $1 $2" >> "$TRACE_CALLS"; }
 """
 
-FAKE_ILINK = """#!/usr/bin/env python3
+FAKE_ILINK = f"""#!/usr/bin/env python3
 import json, os, sys
-if len(sys.argv) > 1 and sys.argv[1] == "poll":
-    print(os.environ.get("FAKE_OUT", ""))
+sys.path.insert(0, {ROOT!r})
+import ilink  # noqa: E402
+from ilink_core import engine  # noqa: E402
+
+if len(sys.argv) > 1 and sys.argv[1] == "version-check":
+    sys.exit(0)
+
+def fake_poll():
+    return "ok", json.loads(os.environ.get("FAKE_OUT", '{{"msgs":[],"commit":{{"cursor":"B9","ids":[]}}}}'))
+
+res = engine.run_hook_tick(poll_fn=fake_poll, commit_fn=lambda _p: True, typing_fn=lambda *_: True)
+if not res["locked_out"]:
+    for msg in res["logs"]:
+        print("LOG\\t" + engine._sanitize_tsv(msg))
+    if res["action"] == "wake" and res["event"]:
+        print("WAKE\\t" + engine._sanitize_tsv(res["event"]) + "\\t" + json.dumps(res["payload"] or {{}}))
+    elif res["action"] == "silent":
+        print("SILENT\\t" + engine._sanitize_tsv(res["message"] or ""))
 """
 
 EMPTY = json.dumps({"msgs": [], "commit": {"cursor": "B9", "ids": []}})
@@ -101,8 +117,7 @@ class DriverLockUnitTest(unittest.TestCase):
                 os.path.join(self.dir, "no-such-dir", "ilink-driver.lock"))
 
 
-@unittest.skipUnless(shutil.which("jq") and shutil.which("bash"),
-                     "needs bash + jq")
+@unittest.skipUnless(shutil.which("bash"), "needs bash")
 class HookDriverLockTest(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp(prefix="ilink-hook-driver-")

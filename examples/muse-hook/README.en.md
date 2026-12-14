@@ -41,17 +41,24 @@ WeChat user ──message──> iLink server
   sending, it looks at the queue once more. Anything new is merged in and
   the reply is re-composed against the newest context, so exactly one
   reply goes out per burst.
-- **Instant "typing…"**: the moment a batch lands on disk, the script
-  verifies the sender is the owner and lights the typing indicator right
-  away, instead of waiting for the worker's cold start; the worker's own
-  typing calls are just keep-alive refreshes.
-- **Warm wait (no cold start mid-conversation)**: after replying, the
-  worker runs `ilink-warm-wait.sh` (default 180s idle window, 30-minute
-  session cap) instead of exiting. The waiter heartbeats a warm marker
-  (`ilink-warm.json`); while it is fresh the script lands new batches
-  without waking a second worker, and the warm worker claims them
-  within seconds and replies without re-reading context. A stale
-  heartbeat (dead worker) re-arms normal waking automatically.
+- **Zero-`jq`, single-process hook tick**: `ilink-watch.sh` is a ~45-line thin
+  wrapper that runs `python3 ilink.py hook-tick --format shell` once per cycle
+  and dispatches the resulting `LOG` / `WAKE` / `SILENT` directives to
+  `$HATCH_HOOK_RUNTIME`. All locking, queue durability, commit-pending retries,
+  alerting, and Keep-Alive HTTP reuse live in `ilink_core/engine.py` — no `jq`
+  dependency and no repeated Python cold starts.
+- **Instant "typing…" (all owner accounts)**: the moment a batch lands on disk,
+  the engine verifies the sender against the full `owner_ids` allowlist (primary
+  and secondary owner accounts alike) and lights the typing indicator right away
+  over the reused TLS connection; the worker's own typing calls are just
+  keep-alive refreshes.
+- **Low-latency warm wait (no cold start mid-conversation)**: after replying,
+  the worker runs `ilink-warm-wait.sh` (thin wrapper over `ilink.py warm-wait`,
+  default 180s idle window, 30-minute session cap) instead of exiting. It checks
+  `ilink-pending.json` every `1.0s` (`ILINK_WARM_POLL`) while refreshing the
+  warm heartbeat (`ilink-warm.json`) only every `10s`, cutting follow-up pickup
+  latency ~5x while halving disk churn, and cleans up the marker immediately on
+  `SIGTERM`. A stale heartbeat (dead worker) re-arms normal waking automatically.
 - **Token expiry nags once**: when the script sees `TOKEN_EXPIRED` it
   creates a `rescan_notified` marker and wakes the agent to ask the user
   to re-scan; while the marker exists, it never nags again.

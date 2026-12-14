@@ -1,0 +1,95 @@
+name: Release Archive
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to package and publish (e.g. v1.3.3)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install runtime dependency
+        run: pip install cryptography
+
+      - name: Verify tag matches package VERSION
+        run: |
+          python3 - <<'PY'
+          import os
+          import ilink
+          from ilink_core import config
+          tag = os.environ["RELEASE_TAG"].lstrip("vV")
+          assert ilink.VERSION == config.VERSION == tag, (
+              f"tag={tag!r}, ilink.VERSION={ilink.VERSION!r}, config.VERSION={config.VERSION!r}"
+          )
+          print(f"Verified version match: {tag}")
+          PY
+
+      - name: Compile, shell-check, and run full test suite
+        run: |
+          python3 -m py_compile ilink.py daemon.py ilink_core/*.py
+          bash -n examples/muse-hook/ilink-watch.sh examples/muse-hook/ilink-warm-wait.sh
+          python3 -m unittest discover -s tests -v
+
+      - name: Build release tarball and compute SHA-256 checksums
+        id: pkg
+        run: |
+          TAG="${RELEASE_TAG}"
+          PKG_DIR="wechat-ilink-muse-bridge-${TAG}"
+          TARBALL="${PKG_DIR}.tar.gz"
+          mkdir -p "dist/${PKG_DIR}"
+          cp -r ilink.py daemon.py ilink_core examples AGENTS.md requirements.txt Dockerfile docker-compose.yml README*.md SECURITY.md LICENSE "dist/${PKG_DIR}/"
+          find "dist/${PKG_DIR}" -name "__pycache__" -type d -exec rm -rf {} +
+          find "dist/${PKG_DIR}" -name "*.pyc" -delete
+          tar --sort=name --owner=0 --group=0 --numeric-owner -czf "dist/${TARBALL}" -C dist "${PKG_DIR}"
+          ARCHIVE_SHA="$(sha256sum "dist/${TARBALL}" | awk '{print $1}')"
+          ILINK_SHA="$(sha256sum ilink.py | awk '{print $1}')"
+          echo "tarball=dist/${TARBALL}" >> "$GITHUB_OUTPUT"
+          echo "archive_sha=${ARCHIVE_SHA}" >> "$GITHUB_OUTPUT"
+          echo "ilink_sha=${ILINK_SHA}" >> "$GITHUB_OUTPUT"
+
+      - name: Create or update GitHub Release with archive and SHA-256 checksums
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${RELEASE_TAG}"
+          CHECKSUMS=$(cat <<EOF
+          archive sha256: ${{ steps.pkg.outputs.archive_sha }}
+          ilink.py sha256: ${{ steps.pkg.outputs.ilink_sha }}
+          EOF
+          )
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "${{ steps.pkg.outputs.tarball }}" --clobber
+            OLD_BODY="$(gh release view "${TAG}" --json body -q .body || true)"
+            CLEAN_BODY="$(printf '%s\n' "$OLD_BODY" | grep -Ev '^(archive|ilink\.py) sha256:' || true)"
+            NEW_BODY=$(printf '%s\n\n%s\n' "$CLEAN_BODY" "$CHECKSUMS")
+            gh release edit "${TAG}" --notes "$NEW_BODY"
+          else
+            gh release create "${TAG}" "${{ steps.pkg.outputs.tarball }}" \
+              --title "${TAG}" \
+              --notes "$CHECKSUMS" \
+              --generate-notes
+          fi
